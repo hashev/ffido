@@ -122,6 +122,8 @@ void main() {
             .map((widget) => widget.controller.text)
             .toList();
         expect(values, containsAll(['Saved subject', 'Saved body']));
+        expect(find.text('Эха ECHO · публично'), findsOneWidget);
+        expect(find.text('Адресат: All (адрес не указан)'), findsOneWidget);
         expect(
           find.textContaining('Файл не сохраняется на устройстве'),
           removeFile ? findsNothing : findsOneWidget,

@@ -1,3 +1,5 @@
+import '../support/reader_actions.dart';
+
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -48,6 +50,10 @@ Widget screen(FakeTransport api) => MaterialApp(
   ),
 );
 Future<void> tap(WidgetTester tester, String text) async {
+  if (find.text(text).evaluate().isEmpty &&
+      find.text('Действия письма').evaluate().isNotEmpty) {
+    await showMessageActions(tester);
+  }
   await tester.ensureVisible(find.text(text));
   await tester.tap(find.text(text));
   await tester.pumpAndSettle();

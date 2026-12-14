@@ -1,3 +1,5 @@
+import '../support/reader_actions.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -324,8 +326,7 @@ void main() {
       await tester.tap(find.text('Unopened'));
       await tester.pumpAndSettle();
       expect(reads, 1);
-      await tester.tap(find.byTooltip('Действия области'));
-      await tester.pumpAndSettle();
+      await showMessageActions(tester);
       await tester.tap(find.text('Технические данные'));
       await tester.pumpAndSettle();
       expect(find.byType(MessageTechnicalDialog), findsOneWidget);

@@ -191,6 +191,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pageBack();
     await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
     expect(find.text('0'), findsOneWidget);
     expect(find.text('1'), findsNothing);
   });
@@ -226,7 +228,11 @@ void main() {
         await tester.tap(find.text('Повторить'));
         await tester.pumpAndSettle();
         expect(
-          find.text(history ? 'История просмотров пуста' : 'Нет закладок'),
+          find.text(
+            history
+                ? 'История просмотров пуста'
+                : 'В избранном пока нет областей',
+          ),
           findsOneWidget,
         );
       },

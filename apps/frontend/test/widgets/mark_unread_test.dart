@@ -1,3 +1,5 @@
+import '../support/reader_actions.dart';
+
 import 'dart:async';
 
 import 'package:fixnum/fixnum.dart';
@@ -91,14 +93,14 @@ Future<void> show(WidgetTester tester, Fixture f, {bool canRead = true}) async {
 }
 
 Future<void> tap(WidgetTester tester, String text) async {
+  if (text == 'Цепочка сообщений') await showMessageActions(tester);
   await tester.ensureVisible(find.text(text));
   await tester.tap(find.text(text));
   await tester.pumpAndSettle();
 }
 
 Future<void> choose(WidgetTester tester, {bool settle = true}) async {
-  await tester.tap(find.byTooltip('Действия области'));
-  await tester.pumpAndSettle();
+  await showMessageActions(tester);
   await tester.tap(find.text('Пометить непрочитанным'));
   if (settle) {
     await tester.pumpAndSettle();

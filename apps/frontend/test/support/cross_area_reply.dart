@@ -26,6 +26,12 @@ wire.Conference replyArea(String id, {bool netmail = true, bool post = true}) =>
 
 Future<void> replyTap(WidgetTester t, String text) async {
   final finder = find.text(text);
+  if (finder.evaluate().isEmpty &&
+      find.text('Действия письма').evaluate().isNotEmpty) {
+    await t.ensureVisible(find.text('Действия письма'));
+    await t.tap(find.text('Действия письма'));
+    await t.pumpAndSettle();
+  }
   if (finder.evaluate().isEmpty) {
     await t.drag(find.byType(Scrollable).first, const Offset(0, 2000));
     await t.pumpAndSettle();

@@ -1,3 +1,5 @@
+import '../support/reader_actions.dart';
+
 import 'dart:typed_data';
 
 import 'package:fido/files/uue_files.dart';
@@ -30,6 +32,10 @@ Future<ConferenceRepository> repository(FakeTransport api) async {
 }
 
 Future<void> tap(WidgetTester tester, String text) async {
+  if (find.text(text).evaluate().isEmpty &&
+      find.text('Действия письма').evaluate().isNotEmpty) {
+    await showMessageActions(tester);
+  }
   await tester.ensureVisible(find.text(text));
   await tester.tap(find.text(text));
   await tester.pumpAndSettle();
@@ -204,6 +210,7 @@ void main() {
       api.conference = (r) async =>
           wire.Conference(id: r.conferenceId, canPost: false);
       await tap(tester, 'Отправить');
+      expect(find.text('Эха не выбрана · публично'), findsOneWidget);
       expect(api.calls.whereType<wire.CreateMessageRequest>(), isEmpty);
       expect(tester.widget<TextField>(fields.at(3)).controller!.text, 'Правки');
       expect(find.text('Эха: не выбрана'), findsOneWidget);
@@ -373,4 +380,39 @@ void main() {
     expect(requests[1], first);
     expect(t.takeException(), isNull);
   });
+  testWidgets(
+    'long recipient summary scrolls without displacing send at 200 percent',
+    (tester) async {
+      tester.view.physicalSize = const Size(375, 700);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final api = transport();
+      final repo = await repository(api);
+      addTearDown(api.dispose);
+      await reader(tester, api, repo);
+      await tap(tester, 'Переслать');
+      await tap(tester, 'Другая эха');
+      final field = find.widgetWithText(TextField, 'Получатель');
+      await tester.scrollUntilVisible(
+        field,
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.enterText(
+        field,
+        List.filled(200, 'Очень длинное имя').join(' '),
+      );
+      await tester.pumpAndSettle();
+      final send = find.widgetWithText(ElevatedButton, 'Отправить');
+      expect(send, findsOneWidget);
+      final bounds = tester.getRect(send);
+      expect(bounds.height, greaterThanOrEqualTo(48));
+      expect(bounds.bottom, lessThanOrEqualTo(700));
+      expect(tester.takeException(), isNull);
+      expect(api.calls.whereType<wire.CreateMessageRequest>(), isEmpty);
+    },
+  );
 }

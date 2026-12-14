@@ -1,3 +1,5 @@
+import '../support/reader_actions.dart';
+
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -54,6 +56,7 @@ void main() {
     expect(find.text('Body'), findsOneWidget);
     expect(find.text('Ответить в эху'), findsNothing);
     expect(find.text('Ответить всем'), findsNothing);
+    await showMessageActions(tester);
     expect(find.text('Переслать'), findsOneWidget);
   });
   testWidgets(

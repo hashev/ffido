@@ -36,7 +36,7 @@ Future<void> start(WidgetTester tester, FakeTransport api) async {
 }
 
 Future<void> catalog(WidgetTester tester) async {
-  await tester.tap(find.byTooltip('Все области'));
+  await tester.tap(find.byTooltip('Области'));
   await tester.pumpAndSettle();
 }
 
@@ -55,7 +55,7 @@ void main() {
       expect(calls(api), hasLength(1));
       expect(calls(api).single.bookmarkedOnly, isTrue);
       expect(calls(api).single.omitStatistics, isFalse);
-      expect(find.text('Нет закладок'), findsOneWidget);
+      expect(find.text('В избранном пока нет областей'), findsOneWidget);
       await tester.tap(find.text('Выбрать эхи'));
       await tester.pumpAndSettle();
       expect(find.text('all'), findsOneWidget);
@@ -148,7 +148,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls(api), hasLength(before));
       expect(find.byTooltip('Удалить из закладок'), findsOneWidget);
-      await tester.tap(find.byTooltip('Закладки'));
+      await tester.tap(find.byTooltip('Избранное'));
       await tester.pumpAndSettle();
       expect(find.text('one'), findsOneWidget);
       await tester.tap(find.byTooltip('Удалить из закладок'));
@@ -179,7 +179,7 @@ void main() {
           .controller!
           .offset;
       final count = calls(api).length;
-      await tester.tap(find.byTooltip('Закладки'));
+      await tester.tap(find.byTooltip('Избранное'));
       await tester.pumpAndSettle();
       await catalog(tester);
       expect(calls(api), hasLength(count));
@@ -338,4 +338,131 @@ void main() {
       expect(calls(api).length, before);
     },
   );
+  for (final outcome in ['empty', 'network', 'missing', 'denied', 'normal']) {
+    testWidgets('explicit continue is lazy and distinguishes $outcome', (
+      t,
+    ) async {
+      final api = FakeTransport()..supportsLightweightConferenceCatalog = true;
+      api.conferences = (_) async => wire.ListConferencesResponse(
+        conferences: [area('a', favorite: true)],
+      );
+      api.history = (_) async {
+        if (outcome == 'network') throw const NetworkException();
+        return wire.ListHistoryResponse(
+          history: outcome == 'empty'
+              ? []
+              : [wire.HistoryEntry(conference: area('a'))],
+        );
+      };
+      api.conference = (_) async {
+        if (outcome == 'missing') throw const NotFoundException();
+        return area('a')..canRead = outcome != 'denied';
+      };
+      await start(t, api);
+      expect(api.calls.whereType<wire.PageRequest>(), isEmpty);
+      expect(api.calls.whereType<wire.ListMessagesRequest>(), isEmpty);
+      await t.tap(find.text('Продолжить чтение'));
+      await t.pumpAndSettle();
+      expect(api.calls.whereType<wire.PageRequest>(), hasLength(1));
+      expect(api.calls.whereType<wire.MessageReference>(), isEmpty);
+      switch (outcome) {
+        case 'empty':
+          expect(find.textContaining('История чтения пуста'), findsOneWidget);
+        case 'network':
+          expect(
+            find.textContaining('Не удалось продолжить чтение'),
+            findsOneWidget,
+          );
+        case 'missing' || 'denied':
+          expect(
+            find.textContaining('Последняя область недоступна'),
+            findsOneWidget,
+          );
+        case 'normal':
+          expect(api.calls.whereType<wire.ListMessagesRequest>(), hasLength(1));
+      }
+      expect(t.takeException(), isNull);
+    });
+  }
+  for (final switchSession in [false, true]) {
+    testWidgets(
+      'pending continue is single and session isolated: $switchSession',
+      (t) async {
+        final pending = Completer<wire.ListHistoryResponse>();
+        final api = FakeTransport()
+          ..supportsLightweightConferenceCatalog = true;
+        api.history = (_) => pending.future;
+        api.conference = (_) async => area('a');
+        await start(t, api);
+        await t.tap(find.text('Продолжить чтение'));
+        await t.tap(find.text('Продолжить чтение'));
+        await t.pump();
+        expect(api.calls.whereType<wire.PageRequest>(), hasLength(1));
+        if (switchSession) api.switchSession();
+        pending.complete(
+          wire.ListHistoryResponse(
+            history: [wire.HistoryEntry(conference: area('a'))],
+          ),
+        );
+        await t.pumpAndSettle();
+        expect(
+          api.calls.whereType<wire.ListMessagesRequest>(),
+          hasLength(switchSession ? 0 : 1),
+        );
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+  for (final stale in [false, true]) {
+    testWidgets(
+      'continue restores one live context unless its source changed: $stale',
+      (t) async {
+        final api = FakeTransport()
+          ..supportsLightweightConferenceCatalog = true;
+        api.conferences = (_) async => wire.ListConferencesResponse(
+          conferences: [area('a', favorite: true)],
+        );
+        api.history = (_) async => wire.ListHistoryResponse(
+          history: [wire.HistoryEntry(conference: area('a'))],
+        );
+        api.conference = (_) async => area('a', favorite: true);
+        api.messages = (_) async => wire.ListMessagesResponse(
+          messages: [wire.Message(id: 'g#1', subject: 'Original')],
+        );
+        api.message = (_) async => wire.Message(
+          id: 'g#1',
+          subject: 'Original',
+          body: 'Remember this source',
+        );
+        await start(t, api);
+        await t.tap(find.text('a'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('Original'));
+        await t.pumpAndSettle();
+        await t.pageBack();
+        await t.pumpAndSettle();
+        await t.pageBack();
+        await t.pumpAndSettle();
+        if (stale) {
+          api.messages = (_) async => wire.ListMessagesResponse(
+            messages: [wire.Message(id: 'new#1', subject: 'Replacement')],
+          );
+        }
+        await t.tap(find.text('Продолжить чтение'));
+        await t.pumpAndSettle();
+        expect(
+          find.text('Remember this source'),
+          stale ? findsNothing : findsOneWidget,
+        );
+        if (stale) {
+          expect(
+            find.textContaining('Состояние письма изменилось'),
+            findsOneWidget,
+          );
+        }
+        expect(api.calls.whereType<wire.MessageReference>(), hasLength(1));
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
 }

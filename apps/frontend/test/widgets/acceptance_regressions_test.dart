@@ -25,7 +25,7 @@ Future<void> start(WidgetTester tester, FakeTransport api) async {
   addTearDown(api.dispose);
   await tester.pumpWidget(MaterialApp(home: MainScreen(repository: repo)));
   await tester.pumpAndSettle();
-  await tester.tap(find.byTooltip('Все области'));
+  await tester.tap(find.byTooltip('Области'));
   await tester.pumpAndSettle();
 }
 
@@ -59,13 +59,13 @@ void main() {
       await tester.tap(find.byTooltip('Добавить в закладки'));
       await tester.pumpAndSettle();
       expect(find.byTooltip('Удалить из закладок'), findsOneWidget);
-      await tester.tap(find.byTooltip('Закладки'));
+      await tester.tap(find.byTooltip('Избранное'));
       await tester.pumpAndSettle();
       expect(find.text('Конференция'), findsOneWidget);
       await tester.tap(find.byTooltip('Удалить из закладок'));
       await tester.pumpAndSettle();
-      expect(find.text('Нет закладок'), findsOneWidget);
-      await tester.tap(find.byTooltip('Все области'));
+      expect(find.text('В избранном пока нет областей'), findsOneWidget);
+      await tester.tap(find.byTooltip('Области'));
       await tester.pumpAndSettle();
       expect(find.byTooltip('Добавить в закладки'), findsOneWidget);
       expect(saved, isFalse);
@@ -220,7 +220,7 @@ void main() {
       await tester.tap(find.text('История').last);
       await tester.pumpAndSettle();
       expect(find.text('История просмотров пуста'), findsOneWidget);
-      await tester.tap(find.byTooltip('Все области'));
+      await tester.tap(find.byTooltip('Области'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'Кон');
       await tester.pump(const Duration(milliseconds: 301));
@@ -232,6 +232,8 @@ void main() {
       await tester.tap(find.text('К списку'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Тема'));
+      await tester.pumpAndSettle();
+      await tester.pageBack();
       await tester.pumpAndSettle();
       await tester.pageBack();
       await tester.pumpAndSettle();

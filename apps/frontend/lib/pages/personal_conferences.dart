@@ -23,7 +23,8 @@ class PersonalConferences extends StatefulWidget {
   final bool history, catalog, active;
   final AccountRepository? repository;
   final ConferenceRepository? conferences;
-  final VoidCallback? onChooseAreas;
+  final VoidCallback? onChooseAreas, onChooseHistory;
+  final ReadingSession? readingSession;
   const PersonalConferences({
     super.key,
     required this.history,
@@ -32,6 +33,8 @@ class PersonalConferences extends StatefulWidget {
     this.conferences,
     this.active = true,
     this.onChooseAreas,
+    this.onChooseHistory,
+    this.readingSession,
   });
   @override
   State<PersonalConferences> createState() => PersonalConferencesState();
@@ -60,6 +63,10 @@ class PersonalConferencesState extends State<PersonalConferences>
       dirty = false,
       opening = false;
   String? error;
+  String? continueNotice;
+  bool continuing = false;
+  RpcCancellation? continueCancellation;
+  late final readingSession = widget.readingSession ?? ReadingSession();
   String? bookmarkError;
   Future<void> Function()? retryBookmark;
   int version = 0;
@@ -98,6 +105,10 @@ class PersonalConferencesState extends State<PersonalConferences>
     }
     sessionSubscription = repository.sessionChanges.listen((_) {
       ++version;
+      readingSession.clear();
+      continuing = false;
+      continueNotice = null;
+      unawaited(continueCancellation?.cancel());
       unawaited(cancellation?.cancel());
       entries = [];
       pending.clear();
@@ -131,6 +142,8 @@ class PersonalConferencesState extends State<PersonalConferences>
   @override
   void dispose() {
     ++version;
+    unawaited(continueCancellation?.cancel());
+    if (widget.readingSession == null) readingSession.clear();
     unawaited(cancellation?.cancel());
     unawaited(sessionSubscription?.cancel());
     unawaited(changeSubscription?.cancel());
@@ -317,16 +330,34 @@ class PersonalConferencesState extends State<PersonalConferences>
     }
   }
 
-  Future<void> open(PersonalConferenceEntry entry) async {
+  Future<void> open(
+    PersonalConferenceEntry entry, {
+    bool resume = false,
+  }) async {
     if (opening || pending.contains(entry.conference.id)) return;
     opening = true;
     final epoch = repository.epoch;
     final touched = <String>{};
     try {
+      final reader = MessageRepository(
+        repository.transport,
+        onChanged: touched.add,
+      );
+      final notice = resume
+          ? await readingSession.validate(
+              reader,
+              entry.conference,
+              continueCancellation ?? RpcCancellation(),
+            )
+          : null;
+      if (!mounted || repository.epoch != epoch) return;
       await Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => MessageScreen(
+            readingSession: readingSession,
+            resumeContext: resume,
+            resumeNotice: notice,
             conferenceId: entry.conference.id,
             conferenceName: entry.conference.name,
             conferenceDescription: entry.conference.description,
@@ -336,10 +367,7 @@ class PersonalConferencesState extends State<PersonalConferences>
             unsupportedFormat: entry.conference.unsupportedFormat,
             personalMailbox: entry.conference.personalMailbox,
             conferences: conferences,
-            repository: MessageRepository(
-              repository.transport,
-              onChanged: touched.add,
-            ),
+            repository: reader,
             loadFavoriteOrder: (token) =>
                 conferences.favoriteSnapshot(cancellation: token),
             onAccessDenied: conferences.clearCache,
@@ -350,6 +378,56 @@ class PersonalConferencesState extends State<PersonalConferences>
       if (mounted && epoch == repository.epoch) conferences.notifyRead(touched);
     } finally {
       opening = false;
+    }
+  }
+
+  Future<void> continueReading() async {
+    if (continuing || opening) return;
+    final epoch = repository.epoch;
+    final token = continueCancellation = RpcCancellation();
+    setState(() {
+      continuing = true;
+      continueNotice = null;
+    });
+    try {
+      await ready;
+      final history = await repository.getHistory(
+        limit: 1,
+        cancellation: token,
+      );
+      if (!mounted || repository.epoch != epoch) return;
+      if (history.entries.isEmpty) {
+        setState(
+          () => continueNotice =
+              'История чтения пуста. Выберите эху в избранном.',
+        );
+        return;
+      }
+      final area = await conferences.getConferenceById(
+        history.entries.first.conference.id,
+        cancellation: token,
+      );
+      if (!mounted || repository.epoch != epoch) return;
+      if (area == null || !area.canRead || area.unsupportedFormat) {
+        readingSession.clear();
+        setState(
+          () => continueNotice =
+              'Последняя область недоступна. Выберите другую в истории.',
+        );
+        return;
+      }
+      await open(
+        PersonalConferenceEntry(area, history.entries.first.date),
+        resume: true,
+      );
+    } catch (e) {
+      if (mounted && repository.epoch == epoch && !token.isCancelled) {
+        setState(() => continueNotice = 'Не удалось продолжить чтение: $e');
+      }
+    } finally {
+      if (mounted && repository.epoch == epoch) {
+        setState(() => continuing = false);
+      }
     }
   }
 
@@ -385,7 +463,7 @@ class PersonalConferencesState extends State<PersonalConferences>
         widget.history
             ? 'История'
             : widget.catalog
-            ? 'Все области'
+            ? 'Области'
             : 'Избранное',
       ),
       actions: [
@@ -412,6 +490,25 @@ class PersonalConferencesState extends State<PersonalConferences>
               child: SingleChildScrollView(
                 child: Column(
                   children: [
+                    if (!widget.catalog && !widget.history) ...[
+                      TextButton.icon(
+                        onPressed: continuing || opening
+                            ? null
+                            : continueReading,
+                        icon: const Icon(Icons.menu_book_outlined),
+                        label: Text(
+                          continuing ? 'Открытие…' : 'Продолжить чтение',
+                        ),
+                      ),
+                      if (continueNotice != null) ...[
+                        Text(continueNotice!),
+                        if (widget.onChooseHistory != null)
+                          TextButton(
+                            onPressed: widget.onChooseHistory,
+                            child: const Text('Открыть историю'),
+                          ),
+                      ],
+                    ],
                     if (widget.catalog)
                       Padding(
                         padding: const EdgeInsets.all(16),
@@ -480,7 +577,7 @@ class PersonalConferencesState extends State<PersonalConferences>
                               ? 'История просмотров пуста'
                               : widget.catalog
                               ? 'Конференции не найдены'
-                              : 'Нет закладок',
+                              : 'В избранном пока нет областей',
                         ),
                         if (!widget.history &&
                             !widget.catalog &&

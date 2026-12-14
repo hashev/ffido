@@ -1,3 +1,5 @@
+import '../support/reader_actions.dart';
+
 import 'dart:async';
 
 import 'package:fido/pages/personal_conferences.dart';
@@ -58,6 +60,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Letter'));
       await tester.pumpAndSettle();
+      if (find.text('К списку').evaluate().isNotEmpty) {
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+      }
       await tester.pageBack();
       await tester.pumpAndSettle();
       if (retry) {
@@ -92,6 +98,10 @@ void main() {
       await start(tester, api);
       await tester.tap(find.text('a'));
       await tester.pumpAndSettle();
+      if (find.text('К списку').evaluate().isNotEmpty) {
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+      }
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(find.text('a'), findsNothing);
@@ -112,7 +122,7 @@ void main() {
       return Empty();
     };
     await start(tester, api);
-    await tester.tap(find.byTooltip('Все области'));
+    await tester.tap(find.byTooltip('Области'));
     await tester.pumpAndSettle();
     bool focused() =>
         FocusManager.instance.primaryFocus?.context
@@ -144,18 +154,22 @@ void main() {
       api.conference = (_) async =>
           throw const ApiException(message: 'Denied', statusCode: 7);
       await start(tester, api);
-      await tester.tap(find.byTooltip('Все области'));
+      await tester.tap(find.byTooltip('Области'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Закладки'));
+      await tester.tap(find.byTooltip('Избранное'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('a'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Letter'));
       await tester.pumpAndSettle();
+      if (find.text('К списку').evaluate().isNotEmpty) {
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+      }
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(find.text('a'), findsNothing);
-      await tester.tap(find.byTooltip('Все области'));
+      await tester.tap(find.byTooltip('Области'));
       await tester.pumpAndSettle();
       expect(find.text('a'), findsNothing);
       expect(find.text('b'), findsOneWidget);
@@ -182,7 +196,7 @@ void main() {
     api.add = (_) => pending.future;
     api.remove = (_) => pending.future;
     await start(t, api);
-    await t.tap(find.byTooltip('Все области'));
+    await t.tap(find.byTooltip('Области'));
     await t.pumpAndSettle();
     await t.enterText(find.byType(TextField), 'echo');
     await t.pump(const Duration(milliseconds: 400));
@@ -275,8 +289,7 @@ void main() {
         }
         expect(read, isTrue);
         if (operation == 'mark-unread') {
-          await t.tap(find.byTooltip('Действия области'));
-          await t.pumpAndSettle();
+          await showMessageActions(t);
           await t.tap(find.text('Пометить непрочитанным'));
           await t.pumpAndSettle();
           expect(api.unreadCalls, hasLength(1));
@@ -286,6 +299,14 @@ void main() {
         if (operation == 'retry') fail = true;
         if (operation == 'denied') denied = true;
         if (operation == 'session') pending = Completer<wire.Conference>();
+        if (find.text('К списку').evaluate().isNotEmpty) {
+          await t.pageBack();
+          if (operation == 'session' && target.$2) {
+            await t.pump();
+          } else {
+            await t.pumpAndSettle();
+          }
+        }
         await t.pageBack();
         await t.pumpAndSettle();
         if (operation == 'retry') {
@@ -295,14 +316,14 @@ void main() {
           );
           expect(
             api.calls.whereType<wire.GetConferenceRequest>(),
-            hasLength(before + 1),
+            hasLength(before + 1 + (target.$2 ? 1 : 0)),
           );
           fail = false;
           await t.tap(find.text('Повторить'));
           await t.pumpAndSettle();
           expect(
             api.calls.whereType<wire.GetConferenceRequest>(),
-            hasLength(before + 2),
+            hasLength(before + 2 + (target.$2 ? 1 : 0)),
           );
         }
         if (operation == 'session') {

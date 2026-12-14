@@ -1,3 +1,4 @@
+import '../support/reader_actions.dart';
 import 'command_scope_test.dart' show chord;
 
 import 'dart:async';
@@ -251,6 +252,7 @@ void main() {
       final request = api.calls.whereType<wire.FindMessageRequest>().last;
       expect(request.startMessageId, 'g#3');
       expect(request.includeStart, isTrue);
+      await showMessageActions(tester);
       await tester.tap(find.text('Цепочка сообщений'));
       await tester.pumpAndSettle();
       api.find = (_) async => wire.FindMessageResponse();

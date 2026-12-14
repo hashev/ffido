@@ -1,3 +1,5 @@
+import '../support/reader_actions.dart';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'dart:async';
@@ -59,6 +61,7 @@ void main() {
       (api.calls.last as wire.MessageReference).messageId,
       'generation#42',
     );
+    await showMessageActions(tester);
     await tester.tap(find.text('Цепочка сообщений'));
     await tester.pumpAndSettle();
     expect(api.calls.last, isA<wire.GetThreadRequest>());

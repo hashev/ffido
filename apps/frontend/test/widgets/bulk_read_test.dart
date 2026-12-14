@@ -1,3 +1,5 @@
+import '../support/reader_actions.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -142,6 +144,7 @@ void main() {
       await show(tester, api);
       await tester.tap(find.text('Subject'));
       await tester.pumpAndSettle();
+      await showMessageActions(tester);
       await tester.tap(find.text('Цепочка сообщений'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Subject'));
