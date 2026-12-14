@@ -1077,3 +1077,17 @@ VoiceOver, обе темы/200%/reduced motion на устройствах и н
 После multi-device integration-прогона `flutter build macos --release` повторно
 завершился успешно: production plugin registration восстановлена.
 `git diff --check` и строгая валидация OpenSpec прошли.
+
+
+### Подготовка MR и стабильного выпуска 1.0.29
+
+Повтор полного набора с подключёнными `FFIDO_E2E_BACKEND`/`FFIDO_TEST_HPT`
+завершился **840 PASS, без пропусков**. Analyzer — без замечаний,
+форматирование — 222 файла без изменений. Это дополняет прежний полный
+прогон 838 PASS/2 SKIP, а не изменяет его исторический результат.
+
+В первом CI MR #52 Windows job остановился до запуска приложения:
+`subosito/flutter-action` не нашёл `unzip` на runner. В Windows client job
+добавлена установка Chocolatey `unzip` 6.0 перед подготовкой SDK.
+Платформенная проверка этого исправления выполняется CI; локальная macOS
+не считается подтверждением Windows.
