@@ -1,3 +1,5 @@
+import '../support/reader_actions.dart';
+
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -70,6 +72,7 @@ void main() {
             await tap(tester, find.byTooltip('Новое сообщение'));
           } else {
             await tap(tester, find.text('Letter'));
+            if (mode == 'forward') await showMessageActions(tester);
             await tap(
               tester,
               find.text(mode == 'reply' ? 'Ответить в эху' : 'Переслать'),

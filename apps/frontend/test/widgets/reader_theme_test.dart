@@ -29,6 +29,14 @@ void main() {
         contrast(colors.onSurfaceVariant, colors.surface),
         greaterThanOrEqualTo(4.5),
       );
+      expect(
+        contrast(colors.onSurface, colors.surface),
+        greaterThanOrEqualTo(4.5),
+      );
+      expect(
+        contrast(colors.primary, colors.primaryContainer),
+        greaterThanOrEqualTo(4.5),
+      );
       for (final depth in [0, 1, 2]) {
         for (final background in [
           theme.scaffoldBackgroundColor,

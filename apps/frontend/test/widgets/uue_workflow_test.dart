@@ -1,3 +1,5 @@
+import '../support/reader_actions.dart';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'dart:convert';
@@ -90,6 +92,10 @@ void ready(FakeTransport api, Uint8List bytes, {String name = 'file.bin'}) {
 
 Future<void> tap(WidgetTester tester, String text) async {
   await tester.pumpAndSettle();
+  if (find.text(text).evaluate().isEmpty &&
+      find.text('Действия письма').evaluate().isNotEmpty) {
+    await showMessageActions(tester);
+  }
   await tester.ensureVisible(find.text(text));
   await tester.pumpAndSettle();
   await tester.tap(find.text(text));
@@ -266,7 +272,11 @@ void main() {
     await replyTap(tester, 'Изменить область назначения');
     await replyTap(tester, 'OTHER');
     await replyTap(tester, 'Выбрать эху');
-    await tester.ensureVisible(find.text('draft.bin'));
+    await tester.scrollUntilVisible(
+      find.text('draft.bin'),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
     expect(find.text('draft.bin'), findsOneWidget);
     expect(replyField(tester, 'Текст').text, 'Правка');

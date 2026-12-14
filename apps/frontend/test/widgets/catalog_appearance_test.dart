@@ -91,7 +91,7 @@ void main() {
         await tester.pumpAndSettle();
         for (final screen in ['favorites', 'catalog']) {
           if (screen == 'catalog') {
-            await tester.tap(find.byTooltip('Все области'));
+            await tester.tap(find.byTooltip('Области'));
             await tester.pumpAndSettle();
           }
           expect(tester.takeException(), isNull);

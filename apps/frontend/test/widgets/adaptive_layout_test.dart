@@ -3,15 +3,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('width classes and columns use local logical constraints', () {
+  test('width classes and reader panels use local logical constraints', () {
     expect(LayoutWidth.of(599), LayoutWidth.compact);
     expect(LayoutWidth.of(600), LayoutWidth.medium);
     expect(LayoutWidth.of(1023), LayoutWidth.medium);
     expect(LayoutWidth.of(1024), LayoutWidth.expanded);
-    expect(actionColumns(288, TextScaler.noScaling, 5), 2);
-    expect(actionColumns(288, TextScaler.linear(2), 5), 1);
-    expect(actionColumns(960, TextScaler.noScaling, 5), 5);
-    expect(actionColumns(960, TextScaler.noScaling, 1), 1);
+    expect(splitReaderFits(599, TextScaler.noScaling), isFalse);
+    expect(splitReaderFits(1023, TextScaler.noScaling), isFalse);
+    expect(splitReaderFits(1024, TextScaler.noScaling), isTrue);
+    expect(splitReaderFits(1440, TextScaler.noScaling), isTrue);
+    expect(splitReaderFits(1440, TextScaler.linear(2)), isFalse);
+    expect(splitReaderFits(2048, TextScaler.linear(2)), isTrue);
   });
   testWidgets('content fills narrow space and constrains a wide window', (
     t,

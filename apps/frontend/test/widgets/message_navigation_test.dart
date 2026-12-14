@@ -9,6 +9,10 @@ import 'package:fido/repositories/message_repository.dart';
 
 import '../support/fake_transport.dart';
 
+import 'package:fido/widgets/uue_body.dart';
+import 'package:fido/widgets/reading_anchor.dart';
+import 'package:fido/widgets/adaptive_layout.dart';
+
 wire.Message row(String id) =>
     wire.Message(id: id, subject: 'Тема $id', body: 'Тело $id');
 Widget screen(FakeTransport api) => MaterialApp(
@@ -22,6 +26,11 @@ Widget screen(FakeTransport api) => MaterialApp(
   ),
 );
 Future<void> tap(WidgetTester tester, String text) async {
+  if (find.text(text).evaluate().isEmpty && text == 'Цепочка сообщений') {
+    await tester.ensureVisible(find.text('Действия письма'));
+    await tester.tap(find.text('Действия письма'));
+    await tester.pumpAndSettle();
+  }
   await tester.ensureVisible(find.text(text));
   await tester.tap(find.text(text));
   await tester.pumpAndSettle();
@@ -239,4 +248,138 @@ void main() {
       expect(find.text('Тело old#42'), findsNothing);
     },
   );
+  testWidgets(
+    'two panels reflow while keeping the source text anchor and RPC count',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(800, 700);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final source = List.generate(
+        160,
+        (i) => '$i AB> Длинная цитата для проверки положения исходного текста.',
+      ).join('\n');
+      final api = FakeTransport()
+        ..messages = (_) async =>
+            wire.ListMessagesResponse(messages: [row('g#1')]);
+      api.message = (_) async =>
+          wire.Message(id: 'g#1', subject: 'Тема g#1', body: source);
+      addTearDown(api.dispose);
+      await t.pumpWidget(screen(api));
+      await t.pumpAndSettle();
+      expect(t.widget<ReaderPanes>(find.byType(ReaderPanes)).wide, isFalse);
+      await tap(t, 'Тема g#1');
+      final bodyScroll = find
+          .ancestor(
+            of: find.byType(UueBody),
+            matching: find.byType(SingleChildScrollView),
+          )
+          .first;
+      final view = t.widget<SingleChildScrollView>(bodyScroll);
+      view.controller!.jumpTo(900);
+      await t.pumpAndSettle();
+      final anchor = ReadingAnchor.capture(view.key! as GlobalKey)!;
+      final calls = api.calls.length;
+      for (final width in [599.0, 600.0, 1023.0, 1024.0, 1440.0, 800.0]) {
+        t.view.physicalSize = Size(width, 700);
+        await t.pumpAndSettle();
+        final current = ReadingAnchor.capture(view.key! as GlobalKey)!;
+        expect((current.character - anchor.character).abs(), lessThan(120));
+        expect(api.calls.length, calls);
+        expect(find.byType(UueBody), findsOneWidget);
+        expect(t.takeException(), isNull);
+      }
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(find.byType(UueBody), findsNothing);
+      expect(find.text('Тема g#1'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'lazy list keeps the same message ID with equal subjects at 200 percent',
+    (t) async {
+      var scale = 1.0;
+      late StateSetter update;
+      final api = FakeTransport()
+        ..messages = (_) async => wire.ListMessagesResponse(
+          messages: List.generate(
+            120,
+            (i) => wire.Message(
+              id: 'g#$i',
+              subject: 'Одинаковая тема',
+              fromName: 'Автор $i',
+            ),
+          ),
+        );
+      final repository = MessageRepository(api);
+      addTearDown(api.dispose);
+      await t.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) {
+            update = setState;
+            return MaterialApp(
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(textScaler: TextScaler.linear(scale)),
+                child: child!,
+              ),
+              home: MessageScreen(
+                conferenceId: 'echo',
+                conferenceName: 'Эха',
+                conferenceDescription: '',
+                canRead: true,
+                repository: repository,
+              ),
+            );
+          },
+        ),
+      );
+      await t.pumpAndSettle();
+      final list = find.byType(ListView);
+      final controller = t.widget<ListView>(list).controller!;
+      controller.jumpTo(4500);
+      await t.pumpAndSettle();
+      final viewportTop = t.getTopLeft(list).dy;
+      final visible = find
+          .byType(ListTile)
+          .evaluate()
+          .where(
+            (e) =>
+                t
+                    .getRect(
+                      find.byElementPredicate((candidate) => candidate == e),
+                    )
+                    .bottom >
+                viewportTop,
+          )
+          .first;
+      final tile = visible.widget as ListTile;
+      final author = (tile.subtitle! as Text).data!;
+      final originalTop = t.getTopLeft(find.byWidget(tile)).dy;
+      final calls = api.calls.length;
+      update(() => scale = 2);
+      await t.pumpAndSettle();
+      final restored = find.widgetWithText(ListTile, author);
+      expect(restored, findsOneWidget);
+      expect((t.getTopLeft(restored).dy - originalTop).abs(), lessThan(2));
+      expect(api.calls.length, calls);
+      expect(api.calls.whereType<wire.MessageReference>(), isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
+  testWidgets('initial list error is not an empty mailbox and offers a retry', (
+    tester,
+  ) async {
+    final api = FakeTransport()
+      ..messages = (_) async => throw const NetworkException();
+    addTearDown(api.dispose);
+    await tester.pumpWidget(screen(api));
+    await tester.pumpAndSettle();
+    expect(find.text('Сообщений нет'), findsNothing);
+    expect(find.text('Повторить'), findsOneWidget);
+    api.messages = (_) async =>
+        wire.ListMessagesResponse(messages: [row('g#1')]);
+    await tap(tester, 'Повторить');
+    expect(find.text('Тема g#1'), findsOneWidget);
+  });
 }

@@ -1,3 +1,4 @@
+import '../widgets/reading_anchor.dart';
 import '../widgets/adaptive_layout.dart';
 import '../repositories/web_draft_store.dart';
 import '../platform/telegram_host.dart';
@@ -49,9 +50,80 @@ import '../repositories/message_repository.dart';
 String _correspondent(String name, String address) =>
     address.trim().isEmpty ? '$name (адрес не указан)' : '$name <$address>';
 
+/// One bounded, in-memory reading context, owned by the active workspace.
+class ReadingSession {
+  _SavedReading? _saved;
+  void clear() => _saved = null;
+
+  Future<String?> validate(
+    MessageRepository repository,
+    Conference area,
+    RpcCancellation token,
+  ) async {
+    final saved = _saved;
+    if (saved == null) return null;
+    if (saved.epoch != repository.epoch || saved.area.id != area.id) {
+      clear();
+      return null;
+    }
+    final letter = saved.letter;
+    if (letter == null) return null;
+    try {
+      final page = await repository.getConferenceMessages(
+        conferenceId: area.id,
+        anchorMessageId: letter.id,
+        limit: 1,
+        cancellation: token,
+      );
+      final fresh = page.messages
+          .where((row) => row.id == letter.id)
+          .firstOrNull;
+      if (fresh == null ||
+          fresh.isCollapsed != letter.isCollapsed ||
+          fresh.isRead != letter.isRead) {
+        clear();
+        return 'Состояние письма изменилось. Выберите его в актуальном списке.';
+      }
+      return null;
+    } on NotFoundException {
+      clear();
+      return 'Сохранённое письмо больше недоступно. Показан актуальный список.';
+    } on ApiException catch (error) {
+      if (error.isAccessDenied) clear();
+      rethrow;
+    }
+  }
+}
+
+typedef _SavedReading = ({
+  int epoch,
+  Conference area,
+  List<Message> rows,
+  Message? letter,
+  String? thread,
+  int firstOffset,
+  int pageOffset,
+  bool hasMore,
+  String query,
+  bool headersOnly,
+  String? searchLastId,
+  MessageSearchResult? searchResult,
+  String? searchNotice,
+  Set<String> opened,
+  MessageListAnchor? listAnchor,
+  ReadingAnchor? bodyAnchor,
+  double listOffset,
+  double bodyOffset,
+  int positionRevision,
+  String? lastOpenedMessageId,
+});
+
 class MessageScreen extends StatefulWidget {
   final String conferenceId, conferenceName, conferenceDescription;
   final MessageRepository? repository;
+  final ReadingSession? readingSession;
+  final bool resumeContext;
+  final String? resumeNotice;
   final Future<TemplateBundle?> Function()? loadTemplate;
   final ConferenceRepository? conferences;
   final bool canRead, canPost, unsupportedFormat;
@@ -67,6 +139,9 @@ class MessageScreen extends StatefulWidget {
     required this.conferenceName,
     required this.conferenceDescription,
     this.repository,
+    this.readingSession,
+    this.resumeContext = false,
+    this.resumeNotice,
     this.loadTemplate,
     this.conferences,
     this.canRead = false,
@@ -186,6 +261,17 @@ class _MessageScreenState extends State<MessageScreen>
   DateTime? mailboxUpdatedAt;
   final listController = ScrollController();
   final bodyController = ScrollController();
+  final bodyViewport = GlobalKey();
+  final listViewport = GlobalKey();
+  final rowFocus = <String, FocusNode>{};
+  bool focusPruneScheduled = false;
+  MessageListAnchor? listAnchor;
+  ReadingAnchor? lastBodyAnchor;
+  final rowKeys = <String, GlobalKey>{};
+  int anchorVersion = 0;
+  Message? lastLetter;
+  double? readerWidth, readerTextScale;
+
   int version = 0;
   String? bulkOperation;
   bool bulkBusy = false, unreadBusy = false;
@@ -434,20 +520,103 @@ class _MessageScreenState extends State<MessageScreen>
       unawaited(bulkCancellation?.cancel());
       messages = [];
       selected = null;
+      listAnchor = null;
+      lastBodyAnchor = null;
+      lastLetter = null;
+      widget.readingSession?.clear();
       lastOpenedMessageId = null;
       positionRevision = 0;
       mailboxUpdatedAt = null;
       load();
     });
-    load();
+    final saved = widget.readingSession?._saved;
+    if (widget.resumeContext &&
+        saved != null &&
+        saved.epoch == repository.epoch &&
+        saved.area.id == conferenceId &&
+        canRead) {
+      messages = List.of(saved.rows);
+      selected = saved.letter;
+      lastLetter = saved.letter;
+      threadId = saved.thread;
+      firstOffset = saved.firstOffset;
+      pageOffset = saved.pageOffset;
+      hasMore = saved.hasMore;
+      searchQuery = saved.query;
+      searchHeadersOnly = saved.headersOnly;
+      searchLastId = saved.searchLastId;
+      searchResult = saved.searchResult;
+      searchNotice = saved.searchNotice;
+      opened.addAll(saved.opened);
+      listAnchor = saved.listAnchor;
+      lastBodyAnchor = saved.bodyAnchor;
+      positionRevision = saved.positionRevision;
+      lastOpenedMessageId = saved.lastOpenedMessageId;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || repository.epoch != saved.epoch) return;
+        if (listController.hasClients) {
+          listController.jumpTo(
+            saved.listOffset.clamp(0, listController.position.maxScrollExtent),
+          );
+        }
+        if (bodyController.hasClients) {
+          bodyController.jumpTo(
+            saved.bodyOffset.clamp(0, bodyController.position.maxScrollExtent),
+          );
+        }
+        restoreListAnchor();
+        lastBodyAnchor?.restore(bodyViewport, bodyController);
+      });
+    } else {
+      load();
+    }
+  }
+
+  void saveReadingContext() {
+    if (widget.readingSession == null ||
+        !canRead ||
+        repository.epoch != orderEpoch) {
+      return;
+    }
+    if (messages.isEmpty && selected == null && lastLetter == null) {
+      widget.readingSession?.clear();
+      return;
+    }
+    widget.readingSession!._saved = (
+      epoch: repository.epoch,
+      area: activeConference,
+      rows: List.of(messages),
+      letter: selected ?? lastLetter,
+      thread: threadId,
+      firstOffset: firstOffset,
+      pageOffset: pageOffset,
+      hasMore: hasMore,
+      query: searchQuery,
+      headersOnly: searchHeadersOnly,
+      searchLastId: searchLastId,
+      searchResult: searchResult,
+      searchNotice: searchNotice,
+      opened: Set.of(opened),
+      listAnchor:
+          MessageListAnchor.capture(listViewport, rowKeys) ?? listAnchor,
+      bodyAnchor: ReadingAnchor.capture(bodyViewport) ?? lastBodyAnchor,
+      listOffset: listController.hasClients ? listController.offset : 0,
+      bodyOffset: bodyController.hasClients ? bodyController.offset : 0,
+      positionRevision: positionRevision,
+      lastOpenedMessageId: lastOpenedMessageId,
+    );
   }
 
   @override
   void dispose() {
+    saveReadingContext();
     ++version;
     unawaited(searchCancellation?.cancel());
     listController.dispose();
     bodyController.dispose();
+    for (final node in rowFocus.values) {
+      node.dispose();
+    }
     unawaited(cancellation?.cancel());
     unawaited(subscription.cancel());
     unawaited(bulkCancellation?.cancel());
@@ -583,6 +752,36 @@ class _MessageScreenState extends State<MessageScreen>
     }
   }
 
+  void restoreListAnchor([MessageListAnchor? anchor]) {
+    final revision = ++anchorVersion;
+    final target = anchor ?? listAnchor;
+    if (target == null) return;
+    unawaited(
+      target.restore(
+        listViewport,
+        listController,
+        rowKeys,
+        messages.map((row) => row.id).toList(),
+        () => mounted && anchorVersion == revision,
+      ),
+    );
+  }
+
+  void pruneRowFocus() {
+    if (focusPruneScheduled) return;
+    focusPruneScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      focusPruneScheduled = false;
+      final ids = messages.map((row) => row.id).toSet();
+      for (final id
+          in rowFocus.keys.where((id) => !ids.contains(id)).toList()) {
+        rowFocus.remove(id)?.dispose();
+        rowKeys.remove(id);
+      }
+    });
+  }
+
   void acceptPage(
     List<Message> rows,
     bool moreAvailable,
@@ -607,6 +806,7 @@ class _MessageScreenState extends State<MessageScreen>
     final known = more ? messages.map((m) => m.id).toSet() : <String>{};
     final added = rows.where((m) => known.add(m.id)).toList();
     messages = more ? [...messages, ...added] : added;
+    pruneRowFocus();
     hasMore = moreAvailable && rows.isNotEmpty && added.isNotEmpty;
     if (!more) {
       selected =
@@ -897,6 +1097,7 @@ class _MessageScreenState extends State<MessageScreen>
 
   Future<void> open(Message message) async {
     if (loading || unreadBusy || bulkBusy) return;
+    listAnchor = MessageListAnchor.capture(listViewport, rowKeys) ?? listAnchor;
     resetSearch();
     final current = ++version;
     unawaited(cancellation?.cancel());
@@ -1028,15 +1229,176 @@ class _MessageScreenState extends State<MessageScreen>
           ),
         ),
       );
-      if (mounted && result == true && !forward && !crossAreaReply) {
-        load(preserveThread: personalMailbox);
+      if (mounted &&
+          repository.epoch == epoch &&
+          result == true &&
+          !forward &&
+          !crossAreaReply) {
+        if (reply) {
+          await refreshAfterReply();
+        } else {
+          await load(preserveThread: personalMailbox);
+        }
       }
     } finally {
       if (mounted) setState(() => composerOpen = false);
     }
   }
 
+  /// Refresh only the loaded window; saving a reply must not read its parent again.
+  Future<void> refreshAfterReply({bool replySaved = true}) async {
+    final parent = selected;
+    final bodyAnchor = ReadingAnchor.capture(bodyViewport);
+    final epoch = repository.epoch;
+    final current = ++version;
+    unawaited(cancellation?.cancel());
+    final token = cancellation = RpcCancellation();
+    var start = firstOffset;
+    final count = max(messages.length, 1);
+    final oldId = parent?.id ?? messages.firstOrNull?.id;
+    setState(() {
+      loading = true;
+      error = null;
+      retry = () => refreshAfterReply(replySaved: replySaved);
+    });
+    try {
+      if (personalMailbox) {
+        final state = await repository.getMailboxState(
+          conferenceId,
+          cancellation: token,
+        );
+        if (!mounted || current != version || repository.epoch != epoch) return;
+        if (!state.canRead || !state.personalMailbox) {
+          throw const ApiException(
+            statusCode: StatusCode.permissionDenied,
+            message: 'Доступ к ящику отозван',
+          );
+        }
+        if (state.positionRevision >= positionRevision) {
+          lastOpenedMessageId = state.lastOpenedMessageId;
+          positionRevision = state.positionRevision;
+        }
+      }
+      if (parent != null && threadId == null) {
+        final anchor = await repository.getConferenceMessages(
+          conferenceId: conferenceId,
+          anchorMessageId: parent.id,
+          limit: 1,
+          cancellation: token,
+        );
+        if (!mounted || current != version || repository.epoch != epoch) return;
+        if (!anchor.messages.any((row) => row.id == parent.id)) {
+          throw const NotFoundException();
+        }
+        final oldIndex = messages.indexWhere((row) => row.id == parent.id);
+        if (anchor.actualOffset != null) {
+          start = max(0, anchor.actualOffset! - max(oldIndex, 0));
+        }
+      }
+      final rows = <Message>[];
+      var offset = start;
+      var more = true;
+      while (rows.length < count && more) {
+        final page = threadId == null
+            ? await repository.getConferenceMessages(
+                conferenceId: conferenceId,
+                offset: offset,
+                limit: min(100, count - rows.length),
+                cancellation: token,
+              )
+            : await repository.getThreadPage(
+                conferenceId: conferenceId,
+                threadId: threadId!,
+                offset: offset,
+                limit: min(100, count - rows.length),
+                cancellation: token,
+              );
+        if (!mounted || current != version || repository.epoch != epoch) return;
+        final separator = oldId?.lastIndexOf('#') ?? -1;
+        if (separator > 0 &&
+            page.messages.any(
+              (row) => !row.id.startsWith('${oldId!.substring(0, separator)}#'),
+            )) {
+          throw const NotFoundException(message: 'Поколение базы изменилось');
+        }
+        final known = rows.map((row) => row.id).toSet();
+        final added = page.messages.where((row) => known.add(row.id)).toList();
+        rows.addAll(added);
+        more = page.hasMore && added.isNotEmpty;
+        offset = (page.actualOffset ?? offset) + page.messages.length;
+      }
+      if (parent != null && !rows.any((row) => row.id == parent.id)) {
+        setState(() {
+          selected = null;
+          lastLetter = null;
+          lastBodyAnchor = null;
+          widget.readingSession?.clear();
+          resetSearch();
+          error = 'Исходное письмо больше не входит в актуальный список.';
+        });
+      }
+      setState(() {
+        messages = rows;
+        pruneRowFocus();
+        final refreshedParent = rows
+            .where((row) => row.id == parent?.id)
+            .firstOrNull;
+        if (refreshedParent?.isCollapsed == true) selected = refreshedParent;
+        firstOffset = start;
+        pageOffset = offset;
+        hasMore = more;
+        loading = false;
+      });
+    } catch (e) {
+      if (!mounted || current != version || repository.epoch != epoch) return;
+      if (e is ApiException && e.isAccessDenied) {
+        setState(() => loading = false);
+        await accessDenied();
+        if (mounted && current == version && repository.epoch == epoch) {
+          setState(() {
+            error =
+                '${replySaved ? "Ответ сохранён локально. " : ""}Доступ к области отозван: $e';
+            retry = null;
+          });
+        }
+        return;
+      }
+      if (e is NotFoundException) {
+        setState(() {
+          selected = null;
+          messages = [];
+          lastLetter = null;
+          lastBodyAnchor = null;
+          listAnchor = null;
+          widget.readingSession?.clear();
+          hasMore = false;
+          threadId = null;
+          retry = () => load();
+          resetSearch();
+        });
+      }
+      if (!mounted) return;
+      setState(() {
+        loading = false;
+        error =
+            '${replySaved ? "Ответ сохранён локально. " : ""}Не удалось обновить список: $e';
+      });
+    } finally {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            repository.epoch == epoch &&
+            selected?.id == parent?.id) {
+          bodyAnchor?.restore(bodyViewport, bodyController);
+        }
+      });
+    }
+  }
+
   Future<void> accessDenied() async {
+    widget.readingSession?.clear();
+    lastLetter = null;
+    lastBodyAnchor = null;
+    listAnchor = null;
     widget.onAreaAccessDenied?.call(conferenceId);
     resetSearch();
     if (mounted) {
@@ -1549,11 +1911,16 @@ class _MessageScreenState extends State<MessageScreen>
 
   void returnToList() {
     if (commandReason(DesktopCommand.list) != null) return;
-    if (personalMailbox) {
-      unawaited(load(preserveThread: true));
-    } else {
-      setState(() => selected = null);
-    }
+    final id = selected?.id;
+    lastLetter = selected;
+    lastBodyAnchor = ReadingAnchor.capture(bodyViewport);
+    setState(() => selected = null);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      restoreListAnchor();
+      rowFocus[id]?.requestFocus();
+    });
+    if (personalMailbox) unawaited(refreshAfterReply(replySaved: false));
   }
 
   Map<DesktopCommand, CommandAction> get readerCommands => {
@@ -1577,16 +1944,47 @@ class _MessageScreenState extends State<MessageScreen>
     actions: readerCommands,
     child: NotificationListener<UserScrollNotification>(
       onNotification: (event) {
+        if (event.direction == ScrollDirection.idle) {
+          listAnchor =
+              MessageListAnchor.capture(listViewport, rowKeys) ?? listAnchor;
+          lastBodyAnchor =
+              ReadingAnchor.capture(bodyViewport) ?? lastBodyAnchor;
+        }
+        if (event.direction != ScrollDirection.idle) ++anchorVersion;
         if (event.direction != ScrollDirection.idle && revealSearch) {
           setState(() => revealSearch = false);
         }
         return false;
       },
-      child: buildReader(context),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final scale = MediaQuery.textScalerOf(context).scale(14);
+          if (readerWidth != constraints.maxWidth || readerTextScale != scale) {
+            final anchor = ReadingAnchor.capture(bodyViewport);
+            final list = MessageListAnchor.capture(listViewport, rowKeys);
+            final id = selected?.id;
+            readerWidth = constraints.maxWidth;
+            readerTextScale = scale;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted || selected?.id != id) return;
+              anchor?.restore(bodyViewport, bodyController);
+              restoreListAnchor(list);
+            });
+          }
+          return PopScope(
+            canPop: selected == null,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop) returnToList();
+            },
+            child: buildReader(context, constraints.maxWidth),
+          );
+        },
+      ),
     ),
   );
 
-  Widget buildReader(BuildContext context) {
+  Widget buildReader(BuildContext context, double width) {
+    final wide = splitReaderFits(width, MediaQuery.textScalerOf(context));
     final compact =
         LayoutWidth.of(MediaQuery.sizeOf(context).width) == LayoutWidth.compact;
     return Scaffold(
@@ -1628,12 +2026,6 @@ class _MessageScreenState extends State<MessageScreen>
                   managePersonalFilters();
                 } else if (action == 'help') {
                   CommandHelpButton.show(context);
-                } else if (action.startsWith('filter:')) {
-                  managePersonalFilters(selected!, action.substring(7));
-                } else if (action == 'technical') {
-                  showTechnicalData(selected!.id);
-                } else if (action == 'unread') {
-                  markSelectedUnread();
                 } else {
                   markAreaRead();
                 }
@@ -1666,26 +2058,6 @@ class _MessageScreenState extends State<MessageScreen>
                       ),
                     ),
                 ],
-                if (selected != null && kind == AreaKind.echo)
-                  for (final entry in {
-                    'author': 'Свернуть по автору',
-                    'address': 'Свернуть по адресу',
-                    'subject': 'Свернуть по теме',
-                  }.entries)
-                    PopupMenuItem(
-                      value: 'filter:${entry.key}',
-                      child: Text(entry.value),
-                    ),
-                if (selected != null)
-                  const PopupMenuItem(
-                    value: 'technical',
-                    child: Text('Технические данные'),
-                  ),
-                if (selected != null)
-                  const PopupMenuItem(
-                    value: 'unread',
-                    child: Text('Пометить непрочитанным'),
-                  ),
                 PopupMenuItem(
                   value: 'read',
                   child: Row(
@@ -1744,11 +2116,14 @@ class _MessageScreenState extends State<MessageScreen>
               ),
             ),
       body: AdaptiveContent(
-        maxWidth: selected == null
+        maxWidth: wide
+            ? double.infinity
+            : selected == null
             ? AdaptiveContent.listWidth
             : AdaptiveContent.readerWidth,
         child: Column(
           children: [
+            if (widget.resumeNotice != null) Text(widget.resumeNotice!),
             if (searchQuery.isNotEmpty)
               Wrap(
                 crossAxisAlignment: WrapCrossAlignment.center,
@@ -1824,278 +2199,308 @@ class _MessageScreenState extends State<MessageScreen>
                 icon: const Icon(Icons.bookmark_outline),
                 label: const Text('Продолжить с последнего открытого письма'),
               ),
-            if (selected != null && filteredSelection)
-              Expanded(
-                child: SingleChildScrollView(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          selected!.subject,
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                        Text(
-                          '${selected!.fromName} <${selected!.fromAddress}>',
-                        ),
-                        Text(
-                          filteredSelection && selected!.isCollapsed
-                              ? 'Письмо свернуто персональным фильтром'
-                              : 'Правило больше не действует. Письмо доступно к чтению.',
-                        ),
-                        for (final id in selected!.matchedFilterIds)
-                          Text(_filterReason(id)),
-                        FilledButton(
-                          onPressed: commandBusy ? null : revealPersonalMessage,
-                          child: Text(
-                            selected!.isCollapsed ? 'Показать' : 'Открыть',
+            Expanded(
+              child: ReaderPanes(
+                wide: wide,
+                showingLetter: selected != null,
+                list: buildMessageList(),
+                letter: buildLetter(),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<MessageAction> get messageMetadataActions => [
+    MessageAction(
+      label: 'Технические данные',
+      icon: Icons.info_outline,
+      onPressed: commandBusy ? null : () => showTechnicalData(selected!.id),
+    ),
+    MessageAction(
+      label: 'Пометить непрочитанным',
+      icon: Icons.mark_email_unread_outlined,
+      onPressed: commandBusy ? null : markSelectedUnread,
+    ),
+    if (kind == AreaKind.echo)
+      for (final entry in {
+        'author': 'Свернуть по автору',
+        'address': 'Свернуть по адресу',
+        'subject': 'Свернуть по теме',
+      }.entries)
+        MessageAction(
+          label: entry.value,
+          icon: Icons.filter_alt_outlined,
+          onPressed: commandBusy
+              ? null
+              : () => managePersonalFilters(selected!, entry.key),
+        ),
+  ];
+
+  Widget buildLetter() {
+    if (selected == null) {
+      return const Center(child: Text('Выберите письмо'));
+    }
+    if (filteredSelection) {
+      return SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextButton(
+                onPressed: commandReason(DesktopCommand.list) == null
+                    ? returnToList
+                    : null,
+                child: const Text('К списку'),
+              ),
+              Text(
+                selected!.subject,
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              Text('${selected!.fromName} <${selected!.fromAddress}>'),
+              Text(
+                filteredSelection && selected!.isCollapsed
+                    ? 'Письмо свернуто персональным фильтром'
+                    : 'Правило больше не действует. Письмо доступно к чтению.',
+              ),
+              for (final id in selected!.matchedFilterIds)
+                Text(_filterReason(id)),
+              FilledButton(
+                onPressed: commandBusy ? null : revealPersonalMessage,
+                child: Text(selected!.isCollapsed ? 'Показать' : 'Открыть'),
+              ),
+              TextButton(
+                onPressed: commandBusy ? null : () => managePersonalFilters(),
+                child: const Text('Управление правилами'),
+              ),
+              MessageActions(actions: messageMetadataActions),
+            ],
+          ),
+        ),
+      );
+    }
+    return SingleChildScrollView(
+      key: bodyViewport,
+      controller: bodyController,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Tooltip(
+            message: commandTooltip(DesktopCommand.list, 'К списку'),
+            excludeFromSemantics: true,
+            child: TextButton(
+              onPressed: commandReason(DesktopCommand.list) == null
+                  ? returnToList
+                  : null,
+              child: const Text('К списку'),
+            ),
+          ),
+          if (personalMailbox &&
+              selected!.direction != MailDirection.unspecified)
+            Text(
+              selected!.direction == MailDirection.outgoing
+                  ? 'Исходящее'
+                  : 'Входящее',
+            ),
+          if (searchResult == null) ...[
+            Text(
+              'От: ${_correspondent(selected!.fromName, selected!.fromAddress)}',
+            ),
+            Text('К: ${_correspondent(selected!.toName, selected!.toAddress)}'),
+          ] else ...[
+            correspondent(
+              'От:',
+              selected!.fromName,
+              selected!.fromAddress,
+              1,
+              2,
+            ),
+            correspondent('К:', selected!.toName, selected!.toAddress, 3, 4),
+          ],
+          Text(selected!.date.toLocal().toString().split('.').first),
+          if (searchResult == null)
+            Text(
+              selected!.subject,
+              style: Theme.of(context).textTheme.titleLarge,
+            )
+          else
+            searchHeader(
+              selected!.subject,
+              5,
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+          const Divider(),
+          UueBody(
+            key: ValueKey(
+              '${selected!.id}:${selected!.body.hashCode}:${repository.epoch}',
+            ),
+            repository: repository.uue,
+            conference: conferenceId,
+            message: selected!,
+            searchRanges: searchResult?.matches[6] ?? const [],
+            revealSearch: revealSearch && searchResult?.firstField == 6,
+          ),
+          MessageActions(
+            actions: [
+              if (canPost)
+                MessageAction(
+                  label: kind.replyLabel,
+                  primary: true,
+                  icon: Icons.reply,
+                  tooltip: commandTooltip(
+                    DesktopCommand.reply,
+                    kind.replyLabel,
+                  ),
+                  onPressed: commandReason(DesktopCommand.reply) == null
+                      ? () => compose(reply: true)
+                      : null,
+                  variantsLabel: 'Вид ответа',
+                  onVariant: commandReason(DesktopCommand.reply) == null
+                      ? (quoted) => compose(reply: true, quoted: quoted)
+                      : null,
+                ),
+              if (canRead && kind == AreaKind.echo) ...[
+                MessageAction(
+                  label: 'Переслать',
+                  icon: Icons.forward,
+                  onPressed: commandBusy ? null : () => compose(forward: true),
+                ),
+                for (final personal in [true, false])
+                  MessageAction(
+                    label: personal
+                        ? 'Ответить лично'
+                        : 'Ответить в другую область…',
+                    icon: personal ? Icons.person_outline : Icons.reply_all,
+                    onPressed: commandBusy
+                        ? null
+                        : () => compose(
+                            crossAreaReply: true,
+                            personalOnly: personal,
                           ),
-                        ),
+                    variantsLabel: personal
+                        ? 'Вид личного ответа'
+                        : 'Вид ответа в другую область',
+                    onVariant: commandBusy
+                        ? null
+                        : (quoted) => compose(
+                            crossAreaReply: true,
+                            personalOnly: personal,
+                            quoted: quoted,
+                          ),
+                  ),
+              ],
+              MessageAction(
+                label: 'Цепочка сообщений',
+                icon: Icons.account_tree_outlined,
+                onPressed: commandBusy ? null : () => load(thread: true),
+              ),
+              ...messageMetadataActions,
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget buildMessageList() {
+    if (messages.isEmpty) {
+      if (!canRead || error != null) return const SizedBox.shrink();
+      return Center(child: Text(loading ? 'Загрузка писем…' : 'Сообщений нет'));
+    }
+    return KeyedSubtree(
+      key: listViewport,
+      child: ListView.builder(
+        key: const PageStorageKey('message-list'),
+        controller: listController,
+        itemCount: messages.length + (hasMore ? 1 : 0),
+        itemBuilder: (context, index) {
+          if (index == messages.length) {
+            return TextButton(
+              onPressed: loading ? null : () => load(more: true),
+              child: const Text('Загрузить ещё'),
+            );
+          }
+          final message = messages[index];
+          return ListTile(
+            key: rowKeys.putIfAbsent(message.id, GlobalKey.new),
+            focusNode: rowFocus.putIfAbsent(message.id, () => FocusNode()),
+            selected: selected?.id == message.id,
+            title: Text(
+              message.subject,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: Text(
+              '${personalMailbox && message.direction != MailDirection.unspecified ? (message.direction == MailDirection.outgoing ? 'Исходящее · ' : 'Входящее · ') : ''}${message.fromName}\n${(message.isCollapsed ? "Письмо свернуто персональным фильтром" : message.bodyPreview ?? "").replaceAll(RegExp(r'\s+'), ' ').trim()}',
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+            ),
+            isThreeLine: true,
+            leading: Semantics(
+              label: message.isRead ? 'Прочитано' : 'Непрочитано',
+              child: Icon(
+                selected?.id == message.id
+                    ? Icons.check_circle_outline
+                    : message.isRead
+                    ? Icons.drafts
+                    : Icons.mail,
+              ),
+            ),
+            trailing: canRead && !activeConference.unsupportedFormat
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (message.isCollapsed)
                         TextButton(
                           onPressed: commandBusy
                               ? null
-                              : () => managePersonalFilters(),
-                          child: const Text('Управление правилами'),
+                              : () => showFilteredRow(message),
+                          child: const Text('Показать'),
                         ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            if (selected != null && !filteredSelection)
-              Expanded(
-                child: SingleChildScrollView(
-                  controller: bodyController,
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Tooltip(
-                        message: commandTooltip(
-                          DesktopCommand.list,
-                          'К списку',
-                        ),
-                        excludeFromSemantics: true,
-                        child: TextButton(
-                          onPressed: commandReason(DesktopCommand.list) == null
-                              ? returnToList
-                              : null,
-                          child: const Text('К списку'),
-                        ),
-                      ),
-                      if (personalMailbox &&
-                          selected!.direction != MailDirection.unspecified)
-                        Text(
-                          selected!.direction == MailDirection.outgoing
-                              ? 'Исходящее'
-                              : 'Входящее',
-                        ),
-                      if (searchResult == null) ...[
-                        Text(
-                          'От: ${_correspondent(selected!.fromName, selected!.fromAddress)}',
-                        ),
-                        Text(
-                          'К: ${_correspondent(selected!.toName, selected!.toAddress)}',
-                        ),
-                      ] else ...[
-                        correspondent(
-                          'От:',
-                          selected!.fromName,
-                          selected!.fromAddress,
-                          1,
-                          2,
-                        ),
-                        correspondent(
-                          'К:',
-                          selected!.toName,
-                          selected!.toAddress,
-                          3,
-                          4,
-                        ),
-                      ],
-                      Text(
-                        selected!.date.toLocal().toString().split('.').first,
-                      ),
-                      if (searchResult == null)
-                        Text(
-                          selected!.subject,
-                          style: Theme.of(context).textTheme.titleLarge,
-                        )
-                      else
-                        searchHeader(
-                          selected!.subject,
-                          5,
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                      const Divider(),
-                      UueBody(
-                        key: ValueKey(
-                          '${selected!.id}:${selected!.body.hashCode}:${repository.epoch}',
-                        ),
-                        repository: repository.uue,
-                        conference: conferenceId,
-                        message: selected!,
-                        searchRanges: searchResult?.matches[6] ?? const [],
-                        revealSearch:
-                            revealSearch && searchResult?.firstField == 6,
-                      ),
-                      MessageActions(
-                        actions: [
-                          if (canPost)
-                            MessageAction(
-                              label: kind.replyLabel,
-                              icon: Icons.reply,
-                              tooltip: commandTooltip(
-                                DesktopCommand.reply,
-                                kind.replyLabel,
-                              ),
-                              onPressed:
-                                  commandReason(DesktopCommand.reply) == null
-                                  ? () => compose(reply: true)
-                                  : null,
-                              variantsLabel: 'Вид ответа',
-                              onVariant:
-                                  commandReason(DesktopCommand.reply) == null
-                                  ? (quoted) =>
-                                        compose(reply: true, quoted: quoted)
-                                  : null,
+                      PopupMenuButton<String>(
+                        tooltip: 'Действия письма',
+                        enabled: !commandBusy,
+                        onSelected: (action) {
+                          if (action == 'technical') {
+                            showTechnicalData(message.id);
+                          } else if (action == 'show') {
+                            showFilteredRow(message);
+                          } else {
+                            managePersonalFilters(message, action);
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          if (message.isCollapsed)
+                            const PopupMenuItem(
+                              value: 'show',
+                              child: Text('Показать'),
                             ),
-                          if (canRead && kind == AreaKind.echo) ...[
-                            MessageAction(
-                              label: 'Переслать',
-                              icon: Icons.forward,
-                              onPressed: commandBusy
-                                  ? null
-                                  : () => compose(forward: true),
-                            ),
-                            for (final personal in [true, false])
-                              MessageAction(
-                                label: personal
-                                    ? 'Ответить лично'
-                                    : 'Ответить в другую область…',
-                                icon: personal
-                                    ? Icons.person_outline
-                                    : Icons.reply_all,
-                                onPressed: commandBusy
-                                    ? null
-                                    : () => compose(
-                                        crossAreaReply: true,
-                                        personalOnly: personal,
-                                      ),
-                                variantsLabel: personal
-                                    ? 'Вид личного ответа'
-                                    : 'Вид ответа в другую область',
-                                onVariant: commandBusy
-                                    ? null
-                                    : (quoted) => compose(
-                                        crossAreaReply: true,
-                                        personalOnly: personal,
-                                        quoted: quoted,
-                                      ),
+                          if (kind == AreaKind.echo)
+                            for (final entry in {
+                              'author': 'Свернуть по автору',
+                              'address': 'Свернуть по адресу',
+                              'subject': 'Свернуть по теме',
+                            }.entries)
+                              PopupMenuItem(
+                                value: entry.key,
+                                child: Text(entry.value),
                               ),
-                          ],
-                          MessageAction(
-                            label: 'Цепочка сообщений',
-                            icon: Icons.account_tree_outlined,
-                            onPressed: commandBusy
-                                ? null
-                                : () => load(thread: true),
+                          const PopupMenuItem(
+                            value: 'technical',
+                            child: Text('Технические данные'),
                           ),
                         ],
                       ),
                     ],
-                  ),
-                ),
-              ),
-            if (selected == null && messages.isNotEmpty)
-              Expanded(
-                child: ListView.builder(
-                  key: const PageStorageKey('message-list'),
-                  controller: listController,
-                  itemCount: messages.length + (hasMore ? 1 : 0),
-                  itemBuilder: (context, index) {
-                    if (index == messages.length) {
-                      return TextButton(
-                        onPressed: loading ? null : () => load(more: true),
-                        child: const Text('Загрузить ещё'),
-                      );
-                    }
-                    final message = messages[index];
-                    return ListTile(
-                      title: Text(
-                        message.subject,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        '${personalMailbox && message.direction != MailDirection.unspecified ? (message.direction == MailDirection.outgoing ? 'Исходящее · ' : 'Входящее · ') : ''}${message.fromName}\n${(message.isCollapsed ? "Письмо свернуто персональным фильтром" : message.bodyPreview ?? "").replaceAll(RegExp(r'\s+'), ' ').trim()}',
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      isThreeLine: true,
-                      leading: Icon(message.isRead ? Icons.drafts : Icons.mail),
-                      trailing: canRead && !activeConference.unsupportedFormat
-                          ? Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (message.isCollapsed)
-                                  TextButton(
-                                    onPressed: commandBusy
-                                        ? null
-                                        : () => showFilteredRow(message),
-                                    child: const Text('Показать'),
-                                  ),
-                                PopupMenuButton<String>(
-                                  tooltip: 'Действия письма',
-                                  enabled: !commandBusy,
-                                  onSelected: (action) {
-                                    if (action == 'technical') {
-                                      showTechnicalData(message.id);
-                                    } else if (action == 'show') {
-                                      showFilteredRow(message);
-                                    } else {
-                                      managePersonalFilters(message, action);
-                                    }
-                                  },
-                                  itemBuilder: (_) => [
-                                    if (message.isCollapsed)
-                                      const PopupMenuItem(
-                                        value: 'show',
-                                        child: Text('Показать'),
-                                      ),
-                                    if (kind == AreaKind.echo)
-                                      for (final entry in {
-                                        'author': 'Свернуть по автору',
-                                        'address': 'Свернуть по адресу',
-                                        'subject': 'Свернуть по теме',
-                                      }.entries)
-                                        PopupMenuItem(
-                                          value: entry.key,
-                                          child: Text(entry.value),
-                                        ),
-                                    const PopupMenuItem(
-                                      value: 'technical',
-                                      child: Text('Технические данные'),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            )
-                          : null,
-                      onTap: loading ? null : () => open(message),
-                    );
-                  },
-                ),
-              ),
-            if (canRead &&
-                selected == null &&
-                !loading &&
-                error == null &&
-                messages.isEmpty)
-              const Expanded(child: Center(child: Text('Сообщений нет'))),
-          ],
-        ),
+                  )
+                : null,
+            onTap: loading ? null : () => open(message),
+          );
+        },
       ),
     );
   }
@@ -2344,7 +2749,7 @@ class _ComposeScreenState extends State<_ComposeScreen> {
         false;
   }
 
-  String? error;
+  String? error, recipientError;
   late final int epoch;
   late final StreamSubscription<int> subscription;
   @override
@@ -2567,6 +2972,7 @@ class _ComposeScreenState extends State<_ComposeScreen> {
     setState(() {
       sending = true;
       error = null;
+      recipientError = null;
     });
     await saveWebDraft();
     var submitted = false;
@@ -2597,9 +3003,8 @@ class _ComposeScreenState extends State<_ComposeScreen> {
           (toName.text.trim().isEmpty ||
               !RegExp(r'^[1-9][0-9]*:[1-9][0-9]*/[0-9]+(?:\.[0-9]+)?$')
                   .hasMatch(toAddress.text))) {
-        throw const ValidationException(
-          message: 'Укажите имя и полный FTN-адрес получателя',
-        );
+        recipientError = 'Укажите имя и полный FTN-адрес получателя';
+        throw ValidationException(message: recipientError!);
       }
       submitted = true;
       if (crosspostAreas.isNotEmpty) {
@@ -2744,7 +3149,9 @@ class _ComposeScreenState extends State<_ComposeScreen> {
         }
         error = uncertain
             ? 'Подтверждение не получено. Повторите отправку с тем же текстом: дубликат не будет создан.'
-            : e.toString();
+            : recipientError == null
+            ? e.toString()
+            : null;
       });
       await saveWebDraft();
       if (!mounted || widget.repository.epoch != epoch) return;
@@ -2773,6 +3180,55 @@ class _ComposeScreenState extends State<_ComposeScreen> {
           ? 'Повторить отправку'
           : 'Отправить',
     ),
+  );
+
+  bool inlineSend(BuildContext context) =>
+      MediaQuery.viewInsetsOf(context).bottom > 0 ||
+      MediaQuery.sizeOf(context).height < 480;
+
+  Widget sendControls() => ListenableBuilder(
+    listenable: Listenable.merge([toName, toAddress]),
+    builder: (context, _) {
+      final details = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '${targetKind == AreaKind.netmail
+                ? "Netmail"
+                : targetKind == AreaKind.echo
+                ? "Эха"
+                : targetKind.groupLabel} ${(widget.forward || widget.crossAreaReply) && destination == null ? "не выбрана" : primaryName} · ${targetKind == AreaKind.netmail
+                ? "лично"
+                : targetKind == AreaKind.echo
+                ? "публично"
+                : "область"}',
+          ),
+          Text('Адресат: ${_correspondent(toName.text, toAddress.text)}'),
+          if (error != null)
+            Text(
+              error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+        ],
+      );
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (inlineSend(context))
+            details
+          else
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(context).height / 3,
+              ),
+              child: SingleChildScrollView(child: details),
+            ),
+          sendButton(),
+        ],
+      );
+    },
   );
 
   Widget buildComposer(BuildContext context) => PopScope(
@@ -2817,14 +3273,14 @@ class _ComposeScreenState extends State<_ComposeScreen> {
             ),
         ],
       ),
-      bottomNavigationBar: MediaQuery.viewInsetsOf(context).bottom > 0
+      bottomNavigationBar: inlineSend(context)
           ? null
           : SafeArea(
               child: AdaptiveContent(
                 maxWidth: AdaptiveContent.formWidth,
                 child: Padding(
                   padding: const EdgeInsets.all(12),
-                  child: sendButton(),
+                  child: sendControls(),
                 ),
               ),
             ),
@@ -2834,8 +3290,6 @@ class _ComposeScreenState extends State<_ComposeScreen> {
           controller: composerScroll,
           padding: const EdgeInsets.all(16),
           children: [
-            if (error != null) Text(error!),
-
             if (!templateReady && templateError == null)
               const LinearProgressIndicator(),
             if (templateError != null) ...[
@@ -2922,8 +3376,10 @@ class _ComposeScreenState extends State<_ComposeScreen> {
                   (widget.original == null ||
                       widget.forward ||
                       widget.crossAreaReply),
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'FTN-адрес получателя',
+                errorText: recipientError,
+                errorMaxLines: 3,
               ),
             ),
             TextField(
@@ -3006,7 +3462,7 @@ class _ComposeScreenState extends State<_ComposeScreen> {
                   ),
                 ),
             ],
-            if (MediaQuery.viewInsetsOf(context).bottom > 0) sendButton(),
+            if (inlineSend(context)) sendControls(),
           ],
         ),
       ),

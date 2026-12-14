@@ -1,3 +1,5 @@
+import '../support/reader_actions.dart';
+
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -19,6 +21,10 @@ import '../support/fake_transport.dart';
 import '../support/cross_area_reply.dart';
 
 Future<void> tap(WidgetTester tester, String text) async {
+  if (find.text(text).evaluate().isEmpty &&
+      find.text('Действия письма').evaluate().isNotEmpty) {
+    await showMessageActions(tester);
+  }
   await tester.ensureVisible(find.text(text));
   await tester.tap(find.text(text));
   await tester.pumpAndSettle();
@@ -127,18 +133,10 @@ void main() {
               net ? 'Ответить лично' : 'Ответить в другую область…',
             );
           } else {
-            await tester.ensureVisible(
-              find.byTooltip(
-                net ? 'Вид личного ответа' : 'Вид ответа в другую область',
-              ),
+            await replyTap(
+              tester,
+              '${net ? "Ответить лично" : "Ответить в другую область…"} — без цитаты',
             );
-            await tester.tap(
-              find.byTooltip(
-                net ? 'Вид личного ответа' : 'Вид ответа в другую область',
-              ),
-            );
-            await tester.pumpAndSettle();
-            await replyTap(tester, 'Без цитаты');
           }
           if (!net) await replyTap(tester, 'OTHER');
           final text = field(tester, 'Текст');
@@ -382,6 +380,11 @@ void main() {
     await select(tester);
     await tap(tester, 'Ответить в эху');
     expect(find.textContaining('Не удалось применить шаблон'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.widgetWithText(TextField, 'Текст'),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(
       tester.widget<TextField>(find.widgetWithText(TextField, 'Текст')).enabled,
       isFalse,

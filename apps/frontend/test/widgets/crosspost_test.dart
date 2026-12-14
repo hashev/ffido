@@ -1,3 +1,5 @@
+import '../support/reader_actions.dart';
+
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -433,6 +435,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('Original'));
         await tester.pumpAndSettle();
+        if (forward) await showMessageActions(tester);
         await tester.ensureVisible(
           find.text(forward ? 'Переслать' : 'Ответить в эху'),
         );

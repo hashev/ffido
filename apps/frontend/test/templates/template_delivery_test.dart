@@ -1,3 +1,5 @@
+import '../support/reader_actions.dart';
+
 import 'dart:convert';
 
 import 'package:fixnum/fixnum.dart';
@@ -32,6 +34,10 @@ class Files extends UueFiles {
 }
 
 Future<void> tap(WidgetTester t, String text) async {
+  if (find.text(text).evaluate().isEmpty &&
+      find.text('Действия письма').evaluate().isNotEmpty) {
+    await showMessageActions(t);
+  }
   await t.ensureVisible(find.text(text).first);
   await t.tap(find.text(text).first);
   await t.pumpAndSettle();

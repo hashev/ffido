@@ -1,3 +1,5 @@
+import '../support/reader_actions.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -413,6 +415,7 @@ void main() {
       await tester.tap(find.widgetWithText(TextButton, 'Показать').first);
       await tester.pumpAndSettle();
       expect(read, {'g#1'});
+      await showMessageActions(tester);
       await tester.tap(find.text('Цепочка сообщений'));
       await tester.pumpAndSettle();
       expect(find.text('Thread one'), findsOneWidget);
@@ -562,4 +565,27 @@ void main() {
     expect(find.text('Other'), findsOneWidget);
     expect(find.textContaining('secret body'), findsNothing);
   });
+  testWidgets(
+    'collapsed selection keeps diagnostics in its message menu without revealing text',
+    (tester) async {
+      await reader(tester);
+      await tester.tap(find.text('Noise g#1'));
+      await tester.pumpAndSettle();
+      await showMessageActions(tester);
+      expect(find.text('Технические данные'), findsOneWidget);
+      expect(find.text('Пометить непрочитанным'), findsOneWidget);
+      expect(find.text('Ответить в эху'), findsNothing);
+      await tester.tap(find.text('Технические данные'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('secret body'), findsNothing);
+      expect(read, isEmpty);
+      expect(
+        api.calls.whereType<wire.GetMessagePresentationRequest>().every(
+          (request) => !request.reveal,
+        ),
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

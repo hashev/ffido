@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'message_screen.dart';
+
 import 'package:flutter/material.dart';
 
 import '../main.dart';
@@ -17,6 +21,23 @@ class MainScreen extends StatefulWidget {
 
 class _MainScreenState extends State<MainScreen> {
   int selected = 0;
+  final readingSession = ReadingSession();
+  late final StreamSubscription<int> sessionSubscription;
+  @override
+  void initState() {
+    super.initState();
+    sessionSubscription = conferences.transport.sessionChanges.listen(
+      (_) => readingSession.clear(),
+    );
+  }
+
+  @override
+  void dispose() {
+    unawaited(sessionSubscription.cancel());
+    readingSession.clear();
+    super.dispose();
+  }
+
   ConferenceRepository get conferences =>
       widget.repository ?? conferenceRepository;
   late final AccountRepository account = AccountRepository(
@@ -48,7 +69,9 @@ class _MainScreenState extends State<MainScreen> {
             history: false,
             repository: account,
             conferences: conferences,
+            readingSession: readingSession,
             active: selected == 0,
+            onChooseHistory: () => setState(() => selected = 2),
             onChooseAreas: () => setState(() => selected = 1),
           ),
           PersonalConferences(
@@ -57,6 +80,7 @@ class _MainScreenState extends State<MainScreen> {
             catalog: true,
             repository: account,
             conferences: conferences,
+            readingSession: readingSession,
             active: selected == 1,
           ),
           PersonalConferences(
@@ -64,6 +88,7 @@ class _MainScreenState extends State<MainScreen> {
             history: true,
             repository: account,
             conferences: conferences,
+            readingSession: readingSession,
             active: selected == 2,
           ),
           const ProfileScreen(),
@@ -78,13 +103,13 @@ class _MainScreenState extends State<MainScreen> {
             icon: Icon(Icons.bookmark_border),
             activeIcon: Icon(Icons.bookmark),
             label: 'Избранное',
-            tooltip: 'Закладки',
+            tooltip: 'Избранное',
           ),
           BottomNavigationBarItem(
             icon: Icon(Icons.forum_outlined),
             activeIcon: Icon(Icons.forum),
             label: 'Области',
-            tooltip: 'Все области',
+            tooltip: 'Области',
           ),
           BottomNavigationBarItem(
             icon: Icon(Icons.history),

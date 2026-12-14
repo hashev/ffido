@@ -43,8 +43,49 @@ class AdaptiveContent extends StatelessWidget {
   );
 }
 
-/// A bounded number of columns; enlarged labels get more space, never less text.
-int actionColumns(double width, TextScaler scaler, int count) => math.max(
-  1,
-  math.min(count, ((width + 8) / (128 * scaler.scale(14) / 14 + 8)).floor()),
-);
+bool splitReaderFits(double width, TextScaler scaler) {
+  final scale = scaler.scale(14) / 14;
+  return width >= 1024 &&
+      width >= math.max(280, 280 * scale) + math.max(600, 600 * scale) + 40;
+}
+
+/// Stable children keep their controllers and selection while panels reflow.
+class ReaderPanes extends StatelessWidget {
+  final bool wide, showingLetter;
+  final Widget list, letter;
+  const ReaderPanes({
+    super.key,
+    required this.wide,
+    required this.showingLetter,
+    required this.list,
+    required this.letter,
+  });
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final width = constraints.maxWidth;
+      final listWidth = wide ? (width * .32).clamp(280.0, 420.0) : width;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Offstage(
+            offstage: !wide && showingLetter,
+            child: SizedBox(width: listWidth, child: list),
+          ),
+          SizedBox(width: wide ? 1 : 0, child: const VerticalDivider(width: 1)),
+          Offstage(
+            offstage: !wide && !showingLetter,
+            child: SizedBox(
+              width: wide ? width - listWidth - 1 : width,
+              child: AdaptiveContent(
+                maxWidth: AdaptiveContent.readerWidth,
+                child: letter,
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}
