@@ -8,9 +8,12 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 
+#include <cstdio>
+#include <ctime>
 #include <future>
 #include <nlohmann/json.hpp>
 #include <thread>
+#include <vector>
 
 #include "../support/jam_wire_record.hpp"
 #include "../support/temp_directory.hpp"
@@ -349,7 +352,7 @@ TEST_F(ProcessTest, HptRoundTripAndConcurrentExportWithSharedWrapper) {
   if (!hpt || !*hpt)
     GTEST_SKIP() << "Set FFIDO_TEST_HPT to the deployment HPT executable";
   const auto root = temp.path();
-  for (auto directory : {"inbound", "protinbound", "outbound", "tmpin", "tmpout", "logs", "dupes", "nodelist"})
+  for (auto directory : {"inbound", "protinbound", "outbound", "tmpin", "tmpout", "logs", "dupes", "nodelist", "seq"})
     std::filesystem::create_directory(root / directory);
   const auto hpt_config = root / "hpt.cfg";
   {
@@ -362,7 +365,8 @@ TEST_F(ProcessTest, HptRoundTripAndConcurrentExportWithSharedWrapper) {
                                       {"TempOutbound", "tmpout"},
                                       {"LogFileDir", "logs"},
                                       {"DupeHistoryDir", "dupes"},
-                                      {"NodelistDir", "nodelist"}})
+                                      {"NodelistDir", "nodelist"},
+                                      {"SeqDir", "seq"}})
       out << keyword << " " << (root / directory).string() << "\n";
     out << "MsgBaseDir " << root.string() << "\nEchoTossLog " << (root / "logs/toss.log").string() << "\nImportLog "
         << (root / "logs/import.log").string() << "\n";
@@ -420,6 +424,17 @@ TEST_F(ProcessTest, HptRoundTripAndConcurrentExportWithSharedWrapper) {
   request.set_in_reply_to(first.message().message_id());
   ASSERT_TRUE(create(request, reply).ok());
   ASSERT_EQ(run_hpt("utf8"), 0) << test::ReadFile(root / "hpt-utf8.log");
+  // Reserve the legacy timestamp/counter names in the destination, not TempOutbound.
+  // Repeated HPT processes must allocate distinct packet names even within one second.
+  const auto packet_time = std::time(nullptr);
+  for (int second = 0; second < 60; ++second) {
+    for (unsigned counter = 0; counter < 12; ++counter) {
+      char name[32];
+      std::snprintf(name, sizeof(name), "%06lx%02x.pkt", static_cast<unsigned long>((packet_time + second) % 0xffffff),
+                    counter);
+      std::ofstream(root / "outbound" / name, std::ios::binary | std::ios::app);
+    }
+  }
   ASSERT_EQ(kill(process.pid, SIGTERM), 0);
   ASSERT_EQ(process.Wait(), 0);
   auto value = nlohmann::json::parse(test::ReadFile(config));
@@ -450,11 +465,13 @@ TEST_F(ProcessTest, HptRoundTripAndConcurrentExportWithSharedWrapper) {
     }
     return 0;
   });
+  std::vector<std::string> exported_ids{first.ftn_message_id(), reply.ftn_message_id()};
   for (int i = 0; i < 20; i++) {
     request.clear_in_reply_to();
     request.set_operation_id("cp866-" + std::to_string(i));
     wire::CreateMessageResponse saved;
     ASSERT_TRUE(create(request, saved).ok());
+    exported_ids.push_back(saved.ftn_message_id());
     wire::CreateMessageResponse repeated;
     ASSERT_TRUE(create(request, repeated).ok());
     EXPECT_EQ(saved.message().message_id(), repeated.message().message_id());
@@ -471,6 +488,7 @@ TEST_F(ProcessTest, HptRoundTripAndConcurrentExportWithSharedWrapper) {
   }
   EXPECT_EQ(exporting.get(), 0);
   ASSERT_EQ(run_hpt("final"), 0) << test::ReadFile(root / "hpt-final.log");
+  EXPECT_TRUE(std::filesystem::is_empty(root / "tmpout")) << test::ReadFile(root / "hpt-final.log");
   auto access =
       storage::JamAccess::Open(*catalog, "RU.TEST", false, std::chrono::steady_clock::now() + std::chrono::seconds(3));
   ASSERT_TRUE(access);
@@ -504,11 +522,18 @@ TEST_F(ProcessTest, HptRoundTripAndConcurrentExportWithSharedWrapper) {
   for (auto& entry : std::filesystem::recursive_directory_iterator(root / "outbound"))
     if (entry.is_regular_file())
       packets += test::ReadFile(entry.path());
-  if (packets.empty()) {
+  if (packets.find("CHRS: CP866 2") == std::string::npos) {
     for (auto& entry : std::filesystem::recursive_directory_iterator(root)) {
       if (entry.is_regular_file() && entry.path().extension() == ".log")
         std::cerr << entry.path() << "\n" << test::ReadFile(entry.path());
     }
+  }
+  for (const auto& id : exported_ids) {
+    const auto kludge = "\x01MSGID: " + id + "\r";
+    const auto position = packets.find(kludge);
+    EXPECT_NE(position, std::string::npos) << id;
+    if (position != std::string::npos)
+      EXPECT_EQ(packets.find(kludge, position + kludge.size()), std::string::npos) << id;
   }
   EXPECT_NE(packets.find(first.ftn_message_id()), std::string::npos);
   EXPECT_NE(packets.find(reply.ftn_message_id()), std::string::npos);

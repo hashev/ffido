@@ -1091,3 +1091,54 @@ VoiceOver, обе темы/200%/reduced motion на устройствах и н
 добавлена установка Chocolatey `unzip` 6.0 перед подготовкой SDK.
 Платформенная проверка этого исправления выполняется CI; локальная macOS
 не считается подтверждением Windows.
+
+
+### Причина HPT-сбоя macOS в выпуске 1.0.29 — 15 декабря 2026
+
+В release workflow 49345136314 тест
+`ProcessTest.HptRoundTripAndConcurrentExportWithSharedWrapper` прошёл проверки
+22 записей JAM, но не нашёл CP866-содержимое в исходящих HPT-пакетах. Старый
+тест печатал HPT-логи только при полностью пустом Outbound; в этом случае там
+уже были UTF-8-пакеты. Поэтому исходный CI-лог не содержит прямой записи EEXIST.
+
+В закреплённом HPT `createTempPktFileName_legasy` без SeqDir создаёт имя из
+секунды и счётчика процесса и проверяет занятость только в TempOutbound.
+Следующий процесс может повторить уже перенесённое имя. При упаковке
+`move_file(..., force_rewrite=0)` отвергает существующий Outbound-файл с EEXIST;
+HPT оставляет пакет в TempOutbound и при этом может завершиться с кодом 0.
+Это не ошибка преобразования CHRS и не специфичное ограничение macOS: быстрые
+повторные запуски проявляют коллизию имён.
+
+Механизм воспроизведён до исправления: тест заранее занимает legacy-имена в
+Outbound, сохраняя исходные UTF-8-пакеты. Без SeqDir получены ошибки переноса
+`errorlevel==17` и те же падения проверок CP866. После добавления отдельного
+`seq/` и `SeqDir` в HPT-конфигурацию fixture — **30 последовательных успешных
+прогонов** с теми же занятыми именами, 117.37 с. Новые проверки требуют пустого
+TempOutbound и ровно одного MSGID для каждого из всех 22 опубликованных писем.
+Диагностика выводит HPT-логи и при отсутствии CP866 в непустом Outbound.
+
+Команды из корня:
+
+```sh
+cmake -S . -B build/backend -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DPython3_EXECUTABLE=/opt/homebrew/bin/python3.12
+cmake --build build/backend --target fidoback_tests --parallel 4
+FFIDO_TEST_HPT="$PWD/build/publication-deps/prefix/bin/hpt" \
+  ctest --test-dir build/backend \
+  -R '^ProcessTest.HptRoundTripAndConcurrentExportWithSharedWrapper$' \
+  --repeat until-fail:30 --output-on-failure
+```
+
+Существующий build-directory сохранил dependency prefix и Debug-конфигурацию.
+Локально Xcode 27.2/Apple Clang 21 и Homebrew LLVM 23.1.7; закреплённый CI
+Xcode 26.3 в этой сессии не проверялся. Линковщик сообщает прежние предупреждения
+о Homebrew re2/OpenSSL, собранных для macOS 27 при deployment target 26.
+Codegraph не имеет индекса проекта; LLDB MCP не предоставлен. Вывод получен
+по исходникам закреплённого HPT/Husky, диагностическому воспроизведению и тестам.
+Рабочие конфиги, базы, последовательности, контракт и production-код не менялись.
+
+Итоговые проверки на этом дереве:
+
+- `FFIDO_TEST_HPT="$PWD/build/publication-deps/prefix/bin/hpt" python3.12 scripts/release/check_ctest.py build/backend` — **564/564 PASS, без пропусков**, 482.63 с; wrapper также проверил отсутствие скрытых skips.
+- `python3.12 scripts/check_cpp.py --build-dir build/backend` — форматирование и clang-tidy прошли: **129 файлов / 65 translation units**. Новых диагностик нет; сообщения о подавленных сторонних/отфильтрованных предупреждениях штатные, настройки проверок не менялись.
+- `git diff --check` — успешно. Изменены тест, README backend и этот отчёт; исходная пользовательская правка `openspec/config.yaml` сохранена отдельно. Коммит, CI и новая публикация в рамках этого исправления не выполнялись.
